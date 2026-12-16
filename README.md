@@ -155,9 +155,8 @@ cascade-deleted; "delete" endpoints deactivate and the audit log keeps history.
 applications and support team once, and is assigned to one or many business users; a user can have many groups. V15 adds
 the assignment table, back-fills one ACTIVE assignment per existing group, and makes group code and name unique per project.
 Groups that collided only because the old uniqueness was per customer are renamed, never merged: the group with the lowest id
-keeps its code and name, later ones become `<code>-<customerId>` and `<name> (<customerName>)`; every rename is recorded in the
-audit log as `APPLICATION_GROUP_MIGRATION_RENAMED`. V16 (SQL Server and H2 variants) moves the ticket key to the assignment
-table and drops `application_groups.customer_id`; on SQL Server it looks the constraint names up in the catalog.
+keeps its code and name, later ones become `<code>-<customerId>` and `<name> (<customerName>)`. V16 (SQL Server and H2 variants) moves the ticket key to the
+assignment table and drops `application_groups.customer_id`; on SQL Server it looks the constraint names up in the catalog.
 
 ### Permissions (project scope)
 

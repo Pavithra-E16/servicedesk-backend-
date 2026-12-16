@@ -97,16 +97,6 @@ class GroupAssignmentMigrationTest {
         assertEquals("WEB SUPPORT (Cust C)", name(g4));
         assertEquals("MOBILE", code(g3));
         assertEquals("Mobile Support", name(g3));
-        // Every rename left an audit row with the old value; the groups that kept their values left none.
-        assertEquals(4, jdbc.queryForObject("select count(*) from audit_logs where action ="
-                + " 'APPLICATION_GROUP_MIGRATION_RENAMED'", Integer.class));
-        assertEquals(2, jdbc.queryForObject("select count(*) from audit_logs where action ="
-                + " 'APPLICATION_GROUP_MIGRATION_RENAMED' and entity_id = ?", Integer.class, g2));
-        assertEquals("code WEB -> WEB-" + b, jdbc.queryForObject("select details from audit_logs where action ="
-                + " 'APPLICATION_GROUP_MIGRATION_RENAMED' and entity_id = ? and details like 'code%'", String.class,
-                g2));
-        assertEquals(0, jdbc.queryForObject("select count(*) from audit_logs where action ="
-                + " 'APPLICATION_GROUP_MIGRATION_RENAMED' and entity_id in (?, ?, ?)", Integer.class, g1, g3, g5));
         // Another project is untouched.
         assertEquals("WEB", code(g5));
         assertEquals("Web Support", name(g5));

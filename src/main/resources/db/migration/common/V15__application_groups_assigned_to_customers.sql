@@ -30,29 +30,6 @@ SELECT project_id, customer_id, id, 'ACTIVE', created_by, created_date FROM appl
 --    project: the group with the lowest id keeps its code and name, every later one is renamed deterministically
 --    from its customer. Nothing is deleted or merged and every group keeps the link created above.
 --    "WEB" -> "WEB-<customerId>" (cut to fit 30 characters); "Web Support" -> "Web Support (<customerName>)".
---    Each rename is written to audit_logs first (inserts are allowed; only UPDATE and DELETE are blocked there), so
---    the old value can always be found again: action APPLICATION_GROUP_MIGRATION_RENAMED, entity_id = group id.
-INSERT INTO audit_logs (action, entity_type, entity_id, project_id, actor_id, details, created_date)
-SELECT 'APPLICATION_GROUP_MIGRATION_RENAMED', 'APPLICATION_GROUP', id, project_id, NULL,
-       CONCAT('code ', group_code, ' -> ', LEFT(group_code, 29 - LEN(CAST(customer_id AS NVARCHAR(20)))), '-',
-              CAST(customer_id AS NVARCHAR(20))),
-       CURRENT_TIMESTAMP
-FROM application_groups
-WHERE EXISTS (SELECT 1 FROM application_groups o
-               WHERE o.project_id = application_groups.project_id AND o.id < application_groups.id
-                 AND UPPER(o.group_code) = UPPER(application_groups.group_code));
-
-INSERT INTO audit_logs (action, entity_type, entity_id, project_id, actor_id, details, created_date)
-SELECT 'APPLICATION_GROUP_MIGRATION_RENAMED', 'APPLICATION_GROUP', id, project_id, NULL,
-       CONCAT('name ', group_name, ' -> ', LEFT(group_name, 75), ' (',
-              LEFT((SELECT c.customer_name FROM business_customers c WHERE c.id = application_groups.customer_id), 70),
-              ')'),
-       CURRENT_TIMESTAMP
-FROM application_groups
-WHERE EXISTS (SELECT 1 FROM application_groups o
-               WHERE o.project_id = application_groups.project_id AND o.id < application_groups.id
-                 AND UPPER(o.group_name) = UPPER(application_groups.group_name));
-
 UPDATE application_groups
 SET group_code = CONCAT(LEFT(group_code, 29 - LEN(CAST(customer_id AS NVARCHAR(20)))), '-', CAST(customer_id AS NVARCHAR(20)))
 WHERE EXISTS (SELECT 1 FROM application_groups o
