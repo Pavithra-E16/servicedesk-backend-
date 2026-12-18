@@ -19,3 +19,4 @@ public class TicketmanagementApplication {
         SpringApplication.run(TicketmanagementApplication.class, args);
     }
 }
+

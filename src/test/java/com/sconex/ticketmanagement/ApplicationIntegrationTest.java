@@ -466,8 +466,17 @@ class ApplicationIntegrationTest {
         call(put("/api/projects/{p}/tickets/{t}", f.id, id), dev, edit, 403);
         // A business user of another project cannot reach this project's tickets.
         call(put("/api/projects/{p}/tickets/{t}", f.id, id), login(other.businessName), edit, 403);
-        // Project administrators keep their edit right.
-        call(put("/api/projects/{p}/tickets/{t}", f.id, id), pa, edit, 200);
+        // Project administrators only view tickets: they cannot edit, not even one that is still NEW.
+        call(put("/api/projects/{p}/tickets/{t}", f.id, id), pa, edit, 403);
+        call(put("/api/projects/{p}/tickets/{t}", f.id, id), admin, edit, 403);
+        call(get("/api/projects/{p}/tickets/{t}", f.id, id), pa, null, 200);
+        call(get("/api/projects/{p}/tickets", f.id), pa, null, 200);
+        call(post("/api/projects/{p}/incidents", f.id), pa, Map.of("incidentDate", "2026-01-05", "summary", "x",
+                "description", "y", "usersImpacted", 1, "priority", "P2"), 403);
+        call(post("/api/projects/{p}/problems", f.id), pa, Map.of("problemDate", "2026-01-05", "summary", "x",
+                "description", "y", "usersImpacted", 1, "incidentTicketId", id), 403);
+        call(post("/api/projects/{p}/enhancements", f.id), pa, Map.of("enhancementDate", "2026-01-05",
+                "summary", "x", "description", "y"), 403);
         // Role-permission mapping: only the two intended changes.
         Map<String, List<String>> perms = new HashMap<>();
         for (JsonNode r : call(get("/api/roles"), admin, null, 200)) {
@@ -483,8 +492,24 @@ class ApplicationIntegrationTest {
         assertTrue(perms.get("DEVELOPER").containsAll(List.of("TICKET_VIEW_GROUP", "TICKET_ASSIGN_SELF",
                 "TICKET_ASSIGN_OTHERS", "TICKET_BE_ASSIGNED", "TICKET_STATUS_UPDATE", "TICKET_RESOLVE",
                 "WORKLOG_CREATE", "WORKLOG_VIEW", "ATTACHMENT_UPLOAD", "DASHBOARD_VIEW")));
-        assertTrue(perms.get("SUPER_ADMIN").contains("TICKET_UPDATE"));
-        assertTrue(perms.get("PROJECT_ADMIN").contains("TICKET_UPDATE"));
+        for (String adminRole : List.of("SUPER_ADMIN", "PROJECT_ADMIN")) {
+            for (String code : List.of("TICKET_CREATE_INCIDENT", "TICKET_CREATE_PROBLEM",
+                    "TICKET_CREATE_ENHANCEMENT", "TICKET_UPDATE")) {
+                assertFalse(perms.get(adminRole).contains(code), adminRole + " must not hold " + code);
+            }
+            assertTrue(perms.get(adminRole).containsAll(List.of("TICKET_VIEW_ALL", "TICKET_ASSIGN_OTHERS",
+                    "TICKET_STATUS_UPDATE", "TICKET_RESOLVE", "TICKET_DELETE")));
+        }
+        assertTrue(perms.get("BUSINESS_USER").contains("TICKET_UPDATE"));
+        // The matrix refuses to give them back.
+        for (JsonNode r : call(get("/api/roles"), admin, null, 200)) {
+            if ("PROJECT_ADMIN".equals(r.get("code").asString())) {
+                List<String> withUpdate = new ArrayList<>(perms.get("PROJECT_ADMIN"));
+                withUpdate.add("TICKET_UPDATE");
+                call(put("/api/roles/{r}/permissions", r.get("id").asLong()), admin,
+                        Map.of("permissionCodes", withUpdate), 400);
+            }
+        }
     }
 
     @Test

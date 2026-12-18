@@ -89,6 +89,19 @@ class PermissionMatrixServiceTest {
     }
 
     @Test
+    void roleManageGuardAppliesToGlobalRolesOnly() {
+        Permission roleManage = perm(6, "ROLE_MANAGE", Scope.GLOBAL, "ROLES", ActionType.SPECIAL, 1);
+        Role projectRole = role(11, "PROJECT_ADMIN", Scope.PROJECT, true, customerView, roleManage);
+        when(roles.findById(11L)).thenReturn(Optional.of(projectRole));
+        when(roles.saveAndFlush(projectRole)).thenReturn(projectRole);
+
+        service.apply(11L, null, Set.of("CUSTOMER_VIEW"));
+
+        // Saving works, and the global permission the role already holds is kept (the menus depend on it).
+        assertEquals(Set.of(customerView, roleManage), projectRole.getPermissions());
+    }
+
+    @Test
     void unknownCodeIsRejectedBeforeAnythingChanges() {
         Role role = role(10, "BIZ", Scope.PROJECT, false, customerView);
         when(roles.findById(10L)).thenReturn(Optional.of(role));

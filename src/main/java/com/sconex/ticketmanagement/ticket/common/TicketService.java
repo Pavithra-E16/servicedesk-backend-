@@ -142,7 +142,11 @@ public class TicketService {
         ScopedTicket scoped = ticketAccess.load(projectId, ticketId);
         ProjectContext ctx = scoped.context();
         Ticket t = scoped.ticket();
-        boolean ownNewTicket = t.getStatus() == TicketStatus.NEW && t.getCreatedBy().equals(ctx.userId());
+        // The creator may edit while NEW only if they can still create this type of ticket. SUPER_ADMIN and
+        // PROJECT_ADMIN no longer hold any create permission, so a NEW ticket an admin raised earlier is not
+        // editable by them either.
+        boolean ownNewTicket = t.getStatus() == TicketStatus.NEW && t.getCreatedBy().equals(ctx.userId())
+                && ctx.has(createPermission(t.getTicketType()));
         if (!ownNewTicket) {
             ctx.require("TICKET_UPDATE");
         }
@@ -195,6 +199,14 @@ public class TicketService {
         t.setUpdatedDate(time.now());
         tickets.saveAndFlush(t);
         return response(t);
+    }
+
+    private static String createPermission(TicketType type) {
+        return switch (type) {
+            case INCIDENT -> "TICKET_CREATE_INCIDENT";
+            case PROBLEM -> "TICKET_CREATE_PROBLEM";
+            case ENHANCEMENT -> "TICKET_CREATE_ENHANCEMENT";
+        };
     }
 
     private static boolean sameClassification(Ticket t, CustomerContext c) {

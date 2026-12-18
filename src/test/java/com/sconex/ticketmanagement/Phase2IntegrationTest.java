@@ -44,6 +44,8 @@ class Phase2IntegrationTest {
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private String admin;
+    /** Staff token whose custom role views every ticket and can create and edit: admins are view-only. */
+    private String staff;
 
     /**
      * One project: three developers, four business users and one project admin. Every business user is a customer
@@ -547,18 +549,18 @@ class Phase2IntegrationTest {
                 Map.of("assigneeId", w.alexId), 200);
 
         // Update: replace and clear the classification.
-        call(put("/api/projects/{p}/tickets/{t}", w.projectId, viaMary.get("id").asLong()), pa,
+        call(put("/api/projects/{p}/tickets/{t}", w.projectId, viaMary.get("id").asLong()), staff,
                 Map.of("summary", "Outage", "description", "Service down",
                         "customerContext", Map.of("applicationGroupId", web)), 200);
-        JsonNode cleared = call(put("/api/projects/{p}/tickets/{t}", w.projectId, viaMary.get("id").asLong()), pa,
+        JsonNode cleared = call(put("/api/projects/{p}/tickets/{t}", w.projectId, viaMary.get("id").asLong()), staff,
                 Map.of("summary", "Outage", "description", "Service down", "customerContext", Map.of()), 200);
         assertTrue(cleared.get("customerContext").isNull());
 
         // Deactivating the business user deactivates the customer: existing tickets keep their classification,
         // new classification is refused.
         call(patch("/api/users/{u}/status", w.johnId), admin, Map.of("active", false), 200);
-        incident(w, pa, Map.of("applicationGroupId", web), 409);
-        incident(w, pa, null, 201);
+        incident(w, staff, Map.of("applicationGroupId", web), 409);
+        incident(w, staff, null, 201);
         assertEquals(w.john, call(get("/api/projects/{p}/tickets/{t}", w.projectId, ticketId), dev, null, 200)
                 .get("customerContext").get("customerName").asString());
     }
@@ -709,7 +711,7 @@ class Phase2IntegrationTest {
                 Map.of("roles", List.of("DEVELOPER", extra)), 200);
 
         // TICKET_VIEW_ALL: every active group; not a customer user, so customerUserId is null.
-        JsonNode all = call(get("/api/projects/{p}/ticket-form/application-options", w.projectId), pa, null, 200);
+        JsonNode all = call(get("/api/projects/{p}/ticket-form/application-options", w.projectId), staff, null, 200);
         assertEquals(3, all.size());
         all.forEach(o -> assertTrue(o.get("customerUserId").isNull()));
         // TICKET_VIEW_GROUP: only the groups the developer supports.
@@ -789,9 +791,9 @@ class Phase2IntegrationTest {
             assertEquals(portal, options.get(0).get("applications").get(0).get("applicationId").asLong());
         }
         // Staff see one option per (group, customer) pair.
-        JsonNode staff = call(get("/api/projects/{p}/ticket-form/application-options", w.projectId), pa, null, 200);
-        assertEquals(2, staff.size());
-        assertEquals(Set.of(w.abc, w.xyz), idSet(staff, "customerId"));
+        JsonNode staffOptions = call(get("/api/projects/{p}/ticket-form/application-options", w.projectId), staff, null, 200);
+        assertEquals(2, staffOptions.size());
+        assertEquals(Set.of(w.abc, w.xyz), idSet(staffOptions, "customerId"));
 
         // A business user sees only themselves among the group's users, and may open the group.
         assertEquals(1, call(get("/api/projects/{p}/application-groups/{g}/customers", w.projectId, web), john, null,
@@ -903,9 +905,9 @@ class Phase2IntegrationTest {
         assertEquals(w.abc, viaJohn.get("customerContext").get("customerId").asLong());
         assertEquals(w.xyz, viaDavid.get("customerContext").get("customerId").asLong());
         // Staff must say which customer when the group has several; naming one that is not assigned is refused.
-        incident(w, pa, Map.of("applicationGroupId", web), 400);
-        incident(w, pa, Map.of("customerId", w.abc, "applicationGroupId", web), 201);
-        incident(w, pa, Map.of("customerId", w.maryCustomer, "applicationGroupId", web), 400);
+        incident(w, staff, Map.of("applicationGroupId", web), 400);
+        incident(w, staff, Map.of("customerId", w.abc, "applicationGroupId", web), 201);
+        incident(w, staff, Map.of("customerId", w.maryCustomer, "applicationGroupId", web), 400);
         // A business user cannot raise a ticket for somebody else's customer through the shared group.
         incident(w, john, Map.of("customerId", w.xyz, "applicationGroupId", web), 400);
 
@@ -947,6 +949,77 @@ class Phase2IntegrationTest {
     }
 
     @Test
+    void projectRolesHoldNoGlobalPermissionsAndTheirMatrixCanBeSaved() throws Exception {
+        // PROJECT_ADMIN keeps its global permission codes: the frontend menus are built from them.
+        assertEquals(1, jdbc.queryForObject("select count(*) from role_permissions rp"
+                + " join roles r on r.id = rp.role_id join permissions p on p.id = rp.permission_id"
+                + " where r.code = 'PROJECT_ADMIN' and p.code = 'ROLE_MANAGE'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("select count(*) from role_permissions rp"
+                + " join roles r on r.id = rp.role_id join permissions p on p.id = rp.permission_id"
+                + " where r.code = 'SUPER_ADMIN' and p.code = 'ROLE_MANAGE'", Integer.class));
+
+        long projectAdmin = 0, superAdmin = 0;
+        List<String> original = new ArrayList<>(), superCodes = new ArrayList<>();
+        for (JsonNode r : call(get("/api/roles"), admin, null, 200)) {
+            List<String> codes = new ArrayList<>();
+            r.get("permissions").forEach(n -> codes.add(n.asString()));
+            if ("PROJECT_ADMIN".equals(r.get("code").asString())) {
+                projectAdmin = r.get("id").asLong();
+                original = codes;
+            } else if ("SUPER_ADMIN".equals(r.get("code").asString())) {
+                superAdmin = r.get("id").asLong();
+                superCodes = codes;
+            }
+        }
+        // Saving PROJECT_ADMIN with every Delete permission removed succeeds (the role is shared, so restore it).
+        List<String> globals = jdbc.queryForList("select code from permissions where scope = 'GLOBAL'", String.class);
+        // The matrix never submits global permissions for a project role.
+        original = original.stream().filter(c -> !globals.contains(c)).toList();
+        List<String> withoutDelete = original.stream().filter(c -> !c.contains("DELETE")).toList();
+        assertTrue(withoutDelete.size() < original.size());
+        try {
+            call(put("/api/roles/{r}/permissions", projectAdmin), admin, Map.of("permissionCodes", withoutDelete),
+                    200);
+        } finally {
+            call(put("/api/roles/{r}/permissions", projectAdmin), admin, Map.of("permissionCodes", original), 200);
+        }
+        // The save did not strip PROJECT_ADMIN's global codes.
+        for (JsonNode r : call(get("/api/roles"), admin, null, 200)) {
+            if ("PROJECT_ADMIN".equals(r.get("code").asString())) {
+                List<String> now = new ArrayList<>();
+                r.get("permissions").forEach(n -> now.add(n.asString()));
+                assertTrue(now.contains("ROLE_MANAGE") && now.contains("AUDIT_VIEW"));
+            }
+        }
+        // SUPER_ADMIN can still not lose ROLE_MANAGE.
+        List<String> withoutRoleManage = superCodes.stream().filter(c -> !c.equals("ROLE_MANAGE")).toList();
+        call(put("/api/roles/{r}/permissions", superAdmin), admin, Map.of("permissionCodes", withoutRoleManage), 403);
+    }
+
+    @Test
+    void adminsCannotCreateOrEditTicketsEvenOnesTheyRaisedBeforeTheyBecameViewOnly() throws Exception {
+        World w = world();
+        String pa = login(w.pa), john = login(w.john);
+        JsonNode created = incident(w, john, null, 201);
+        long id = created.get("id").asLong();
+        Map<String, Object> edit = Map.of("summary", "Changed", "description", "Changed");
+        incident(w, pa, null, 403);
+        incident(w, admin, null, 403);
+        // A NEW ticket an admin raised while admins could create: make the admin its creator directly.
+        jdbc.update("update tickets set created_by = (select id from users where email = ?) where id = ?",
+                w.pa + "@example.com", id);
+        call(put("/api/projects/{p}/tickets/{t}", w.projectId, id), pa, edit, 403);
+        call(put("/api/projects/{p}/tickets/{t}", w.projectId, id), admin, edit, 403);
+        // Viewing still works, and the business user still edits their own NEW ticket.
+        call(get("/api/projects/{p}/tickets/{t}", w.projectId, id), pa, null, 200);
+        call(get("/api/projects/{p}/tickets", w.projectId), pa, null, 200);
+        long own = incident(w, john, null, 201).get("id").asLong();
+        call(put("/api/projects/{p}/tickets/{t}", w.projectId, own), john, edit, 200);
+        // The form options need a create or edit permission, which admins no longer hold.
+        call(get("/api/projects/{p}/ticket-form/application-options", w.projectId), pa, null, 403);
+    }
+
+    @Test
     void linksOutliveTheBusinessRoleAndComeBackWithIt() throws Exception {
         World w = world();
         String pa = login(w.pa);
@@ -960,7 +1033,7 @@ class Phase2IntegrationTest {
         assertEquals("ACTIVE", jdbc.queryForObject("select status from customer_application_groups where"
                 + " application_group_id = ? and customer_id = ?", String.class, web, w.xyz));
         assertEquals(Set.of(w.abc), idSet(call(get("/api/projects/{p}/ticket-form/application-options", w.projectId),
-                pa, null, 200), "customerId"));
+                staff, null, 200), "customerId"));
         assertEquals(1, call(get("/api/projects/{p}/customers/{c}/application-groups", w.projectId, w.xyz), pa, null,
                 200).get("totalElements").asInt());
         assignCustomers(pa, w, web, 409, w.xyz);
@@ -968,7 +1041,7 @@ class Phase2IntegrationTest {
         // Binding the role again: the same customer returns and sees the same group.
         addMember(w.projectId, w.davidId, "BUSINESS_USER");
         assertEquals(Set.of(w.abc, w.xyz), idSet(call(get("/api/projects/{p}/ticket-form/application-options",
-                w.projectId), pa, null, 200), "customerId"));
+                w.projectId), staff, null, 200), "customerId"));
         assertEquals(Set.of(web), optionGroups(w, login(w.david)));
     }
 
@@ -1074,6 +1147,14 @@ class Phase2IntegrationTest {
         long john = biz("p2john" + n, project), mary = biz("p2mary" + n, project),
                 david = biz("p2david" + n, project), sarah = biz("p2sarah" + n, project);
         String token = login(pa);
+        String staffRole = "P2_STAFF_" + n;
+        long staffRoleId = call(post("/api/roles"), admin, Map.of("code", staffRole, "name", staffRole,
+                "scope", "PROJECT"), 201).get("id").asLong();
+        call(put("/api/roles/{r}/permissions", staffRoleId), admin, Map.of("permissionCodes",
+                List.of("PROJECT_VIEW", "TICKET_VIEW_ALL", "TICKET_CREATE_INCIDENT", "TICKET_CREATE_PROBLEM",
+                        "TICKET_CREATE_ENHANCEMENT", "TICKET_UPDATE")), 200);
+        addMember(project, createUser("p2staff" + n), staffRole);
+        staff = login("p2staff" + n);
         long abc = customerOfUser(token, project, john), xyz = customerOfUser(token, project, david);
         long maryCustomer = customerOfUser(token, project, mary), sarahCustomer = customerOfUser(token, project, sarah);
         return new World(project, pa, "p2ravi" + n, "p2alex" + n, "p2peter" + n, "p2john" + n, "p2mary" + n,

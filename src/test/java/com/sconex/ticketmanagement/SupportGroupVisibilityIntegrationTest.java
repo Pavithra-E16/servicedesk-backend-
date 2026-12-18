@@ -46,6 +46,8 @@ class SupportGroupVisibilityIntegrationTest {
     @Autowired NotificationRepository notifications;
 
     private String admin;
+    /** Staff token whose custom role can create tickets: admins are view-only and cannot. */
+    private String raiser;
 
     /** mobileDev supports only the Mobile App group, webDev only the Web Application group. */
     private record World(long p, long customer, long web, long mobile, long mobileMember, String pa, String mobileDev,
@@ -263,7 +265,7 @@ class SupportGroupVisibilityIntegrationTest {
         call(post("/api/projects/{p}/problems", w.p), w.mobileDev, problem, 400);
 
         // A link somebody else set stays valid when the developer saves the problem unchanged.
-        long linked = call(post("/api/projects/{p}/problems", w.p), w.pa, problem, 201).get("id").asLong();
+        long linked = call(post("/api/projects/{p}/problems", w.p), raiser, problem, 201).get("id").asLong();
         assign(w, linked, w.mobileDevId, "assign");
         call(put("/api/projects/{p}/tickets/{t}", w.p, linked), w.mobileDev,
                 Map.of("summary", "Root cause", "description", "Updated", "incidentTicketId", w.webTicket), 200);
@@ -282,6 +284,7 @@ class SupportGroupVisibilityIntegrationTest {
         long businessId = member(p, "vis-biz" + n, "BUSINESS_USER");
         assertNotEquals(0, paId);
         String pa = login("vis-pa" + n);
+        raiser = ticketRaiser(p, n);
 
         // The business user is the customer: it appeared when the BUSINESS_USER role was bound.
         long customer = call(get("/api/projects/{p}/customers", p), pa, null, 200).get("content").get(0).get("id")
@@ -294,9 +297,21 @@ class SupportGroupVisibilityIntegrationTest {
         World w = new World(p, customer, web, mobile, mobileMember, pa, login("vis-chaitanya" + n),
                 login("vis-saikumar" + n), login("vis-biz" + n), mobileDevId, webDevId, businessId, 0, 0, 0, 0);
         return new World(p, customer, web, mobile, mobileMember, w.pa, w.mobileDev, w.webDev, w.business,
-                mobileDevId, webDevId, businessId, ticket(w, w.pa, web, "Web outage", "P2"),
-                ticket(w, w.pa, mobile, "Mobile crash", "P1"), ticket(w, w.pa, null, "No group", "P3"),
+                mobileDevId, webDevId, businessId, ticket(w, raiser, web, "Web outage", "P2"),
+                ticket(w, raiser, mobile, "Mobile crash", "P1"), ticket(w, raiser, null, "No group", "P3"),
                 ticket(w, w.business, null, "Business request", "P3"));
+    }
+
+    /** Admins can no longer create tickets, so tickets are raised by a staff member whose custom role can. */
+    private String ticketRaiser(long projectId, int n) throws Exception {
+        String code = "VIS_RAISER_" + n;
+        long role = call(post("/api/roles"), admin, Map.of("code", code, "name", code, "scope", "PROJECT"), 201)
+                .get("id").asLong();
+        call(put("/api/roles/{r}/permissions", role), admin, Map.of("permissionCodes",
+                List.of("PROJECT_VIEW", "TICKET_VIEW_ALL", "TICKET_CREATE_INCIDENT", "TICKET_CREATE_PROBLEM",
+                        "TICKET_CREATE_ENHANCEMENT", "TICKET_UPDATE")), 200);
+        member(projectId, "vis-raiser" + n, code);
+        return login("vis-raiser" + n);
     }
 
     private long member(long projectId, String name, String role) throws Exception {

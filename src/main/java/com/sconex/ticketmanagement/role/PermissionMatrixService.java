@@ -39,6 +39,11 @@ public class PermissionMatrixService {
 
     static final String OTHER = "OTHER";
 
+    /** Admin roles only view tickets; they can never be given these create and edit permissions. */
+    static final Set<String> VIEW_ONLY_TICKET_ROLES = Set.of("SUPER_ADMIN", "PROJECT_ADMIN");
+    static final Set<String> ADMIN_EXCLUDED_TICKET_PERMISSIONS = Set.of("TICKET_CREATE_INCIDENT",
+            "TICKET_CREATE_PROBLEM", "TICKET_CREATE_ENHANCEMENT", "TICKET_UPDATE");
+
     private final RoleRepository roles;
     private final PermissionRepository permissions;
     private final ProjectUserRoleRepository assignments;
@@ -73,6 +78,14 @@ public class PermissionMatrixService {
             unknown.removeAll(known);
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Unknown permission code: " + unknown);
         }
+        if (VIEW_ONLY_TICKET_ROLES.contains(role.getCode())) {
+            Set<String> forbidden = new TreeSet<>(codes);
+            forbidden.retainAll(ADMIN_EXCLUDED_TICKET_PERMISSIONS);
+            if (!forbidden.isEmpty()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED,
+                        role.getCode() + " can only view tickets and cannot hold " + forbidden);
+            }
+        }
         Set<String> before = role.getPermissions().stream().map(Permission::getCode)
                 .collect(Collectors.toCollection(TreeSet::new));
         Set<String> added = new TreeSet<>(codes);
@@ -96,13 +109,23 @@ public class PermissionMatrixService {
                         "You cannot grant " + p.getCode() + " because you do not hold it");
             }
         }
-        // Guard against locking every administrator out of role management.
-        if (role.isSystemRole() && role.grants("ROLE_MANAGE") && !codes.contains("ROLE_MANAGE")) {
+        // Guard against locking every administrator out of role management. ROLE_MANAGE is global, so only global
+        // roles are guarded; a project role never needs it.
+        if (role.isSystemRole() && role.getScope() == Scope.GLOBAL && role.grants("ROLE_MANAGE")
+                && !codes.contains("ROLE_MANAGE")) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "ROLE_MANAGE cannot be removed from this role");
         }
 
+        // The matrix does not offer global permissions on a project role, so a save never sends them. The ones the
+        // role already holds are kept, otherwise saving PROJECT_ADMIN would silently drop the menus built from them.
+        List<Permission> keep = new ArrayList<>(found);
+        if (role.getScope() == Scope.PROJECT) {
+            role.getPermissions().stream().filter(p -> p.getScope() == Scope.GLOBAL && !codes.contains(p.getCode()))
+                    .forEach(keep::add);
+        }
+        removed.removeAll(keep.stream().map(Permission::getCode).collect(Collectors.toSet()));
         role.getPermissions().clear();
-        role.getPermissions().addAll(found);
+        role.getPermissions().addAll(keep);
         roles.saveAndFlush(role);
         audit.log("ROLE_PERMISSIONS_CHANGED", "ROLE", roleId, projectId, currentUser.id(),
                 "role=" + role.getCode() + "; added=" + added + "; removed=" + removed);
@@ -131,7 +154,9 @@ public class PermissionMatrixService {
             for (Permission p : group) {
                 boolean has = assigned.contains(p.getCode());
                 held += has ? 1 : 0;
-                boolean selectable = editable && (role.getScope() == Scope.GLOBAL || p.getScope() == Scope.PROJECT);
+                boolean selectable = editable && (role.getScope() == Scope.GLOBAL || p.getScope() == Scope.PROJECT)
+                        && !(VIEW_ONLY_TICKET_ROLES.contains(role.getCode())
+                                && ADMIN_EXCLUDED_TICKET_PERMISSIONS.contains(p.getCode()));
                 MatrixPermission view = new MatrixPermission(p.getCode(), nameOf(p), p.getDescription(),
                         actionOf(p), p.getScope(), has, selectable);
                 (actionOf(p) == ActionType.SPECIAL ? advanced : basic).add(view);
